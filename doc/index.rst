@@ -9,11 +9,13 @@ affecting it.
    :maxdepth: 2
    :caption: Contents:
 
+   pipeline
    getting-started
-   web-interface
-   ci
-   reports
-   exporting-sbom
+   import
+   enrich
+   assess
+   enforce
+   share
    nvd-download
    docker-web-interface
    variables
