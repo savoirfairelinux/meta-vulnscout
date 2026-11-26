@@ -28,7 +28,7 @@ VULNSCOUT_AI_DRY_RUN ?= "0"
 
 # Repo and version of vulnscout to use
 VULNSCOUT_IMAGE_VERSION ?= "v0.25.1"
-VULNSCOUT_IMAGE ?= "sflinux/vulnscout"
+VULNSCOUT_IMAGE ?= "docker.io/sflinux/vulnscout"
 
 # Container engine command: "docker" or "podman"
 VULNSCOUT_CONTAINER_ENGINE ?= "docker"
@@ -94,6 +94,29 @@ cache/
 EOF
     fi
 
+    # Prefer host binaries: the native sysroot ships a non-setuid newuidmap
+    # that breaks rootless podman
+    export PATH="/usr/bin:/usr/sbin:$PATH"
+    # BitBake sets a temporary HOME; Podman stores its images under the real one
+    if [ "${VULNSCOUT_CONTAINER_ENGINE}" = "podman" ]; then
+        real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+        [ -n "$real_home" ] && export HOME="$real_home"
+    fi
+
+    # Rootless podman: older containers chowned the cache to a subordinate
+    # UID. Give it back to the host user so the config can be edited.
+    rootless_podman=false
+    if [ "${VULNSCOUT_CONTAINER_ENGINE}" = "podman" ] && \
+       [ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" = "true" ]; then
+        rootless_podman=true
+        if [ -d "${VULNSCOUT_CACHE_DIR}" ] && \
+           { [ ! -w "${VULNSCOUT_CACHE_DIR}" ] || { [ -e "${VULNSCOUT_CONFIG_FILE}" ] && [ ! -r "${VULNSCOUT_CONFIG_FILE}" ]; }; }; then
+            bbplain "Restoring host ownership of ${VULNSCOUT_CACHE_DIR}..."
+            podman unshare chown -R 0:0 "${VULNSCOUT_CACHE_DIR}" || \
+                bbfatal "Error: cannot restore host ownership of ${VULNSCOUT_CACHE_DIR}."
+        fi
+    fi
+
     #  Populate the config file
     if [ ! -f "${VULNSCOUT_CONFIG_FILE}" ]; then
     mkdir -p "${VULNSCOUT_CACHE_DIR}"
@@ -124,10 +147,6 @@ EOF
 
     fi
 
-    # Prefer host binaries: the native sysroot ships a non-setuid newuidmap
-    # that breaks rootless podman
-    export PATH="/usr/bin:/usr/sbin:$PATH"
-
     if ! command -v ${VULNSCOUT_CONTAINER_ENGINE} >/dev/null 2>&1; then
         bbfatal "Error: '${VULNSCOUT_CONTAINER_ENGINE}' was not found. Install Docker or Podman, or set VULNSCOUT_CONTAINER_ENGINE to the right command."
     fi
@@ -142,7 +161,7 @@ EOF
 
     counter=0
     while [ $counter -lt 5 ]; do
-        containers=$(${VULNSCOUT_CONTAINER_ENGINE} ps -a --filter 'name=vulnscout' --format '{{.ID}}')
+        containers=$(${VULNSCOUT_CONTAINER_ENGINE} ps -a --filter 'name=^vulnscout$' --format '{{.ID}}')
         if [ -z "$containers" ]; then
             docker_check_image=$(${VULNSCOUT_CONTAINER_ENGINE} images -q "${VULNSCOUT_IMAGE}:${VULNSCOUT_IMAGE_VERSION}")
             if [ -z "$docker_check_image" ]; then
@@ -152,7 +171,14 @@ EOF
                 fi
             fi
             bbplain "No vulnscout container running, creating..."
+            # Rootless podman: container root must be the host user, or the
+            # files written in the cache belong to an unusable subordinate UID
+            userns_args=""
+            if $rootless_podman; then
+                userns_args="--userns=keep-id:uid=0,gid=0 --user=0:0 -e VULNSCOUT_ROOTLESS_PODMAN=true"
+            fi
             ${VULNSCOUT_CONTAINER_ENGINE} run -d --name vulnscout \
+                $userns_args \
                 -p 7275:7275 \
                 --env-file "${VULNSCOUT_CONFIG_FILE}" \
                 -v "${VULNSCOUT_CACHE_DIR}":/cache/vulnscout \
@@ -173,7 +199,11 @@ EOF
             mounted_cache=$(${VULNSCOUT_CONTAINER_ENGINE} inspect vulnscout --format '{{range .Mounts}}{{if eq .Destination "/cache/vulnscout"}}{{.Source}}{{end}}{{end}}')
             mounted_outputs=$(${VULNSCOUT_CONTAINER_ENGINE} inspect vulnscout --format '{{range .Mounts}}{{if eq .Destination "/scan/outputs"}}{{.Source}}{{end}}{{end}}')
             mounted_config=$(${VULNSCOUT_CONTAINER_ENGINE} inspect vulnscout --format '{{range .Mounts}}{{if eq .Destination "/etc/vulnscout/config.env"}}{{.Source}}{{end}}{{end}}')
-            if [ "$mounted_cache" != "${VULNSCOUT_CACHE_DIR}" ] || \
+            stale_userns=false
+            if $rootless_podman && ! podman inspect vulnscout --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -q '^VULNSCOUT_ROOTLESS_PODMAN=true$'; then
+                stale_userns=true
+            fi
+            if $stale_userns || [ "$mounted_cache" != "${VULNSCOUT_CACHE_DIR}" ] || \
                [ "$mounted_outputs" != "${VULNSCOUT_DEPLOY_DIR}" ] || \
                [ "$mounted_config" != "${VULNSCOUT_CONFIG_FILE}" ]; then
                 bbplain "The existing vulnscout container uses data from another build; recreating it with the current VulnScout directories..."
@@ -221,6 +251,8 @@ EOF
 
 }
 do_setup_vulnscout[nostamp] = "1"
+# All images share the single "vulnscout" container, so serialize the tasks
+do_setup_vulnscout[lockfiles] = "${TMPDIR}/vulnscout-container.lock"
 # Podman needs network access (rootless userns and image pull); BitBake
 # isolates tasks otherwise. Docker talks to its daemon and does not.
 do_setup_vulnscout[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
@@ -228,6 +260,11 @@ do_setup_vulnscout[doc] = "Configure the env file and create a new container"
 
 do_stop_vulnscout() {
     export PATH="/usr/bin:/usr/sbin:$PATH"
+    # BitBake sets a temporary HOME; Podman stores its images under the real one
+    if [ "${VULNSCOUT_CONTAINER_ENGINE}" = "podman" ]; then
+        real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+        [ -n "$real_home" ] && export HOME="$real_home"
+    fi
     docker_status=$(${VULNSCOUT_CONTAINER_ENGINE} inspect vulnscout --format '{{.State.Status}}' 2>/dev/null || true)
     if [ "$docker_status" = "running" ]; then
         bbplain "Stopping Vulnscout container..."
@@ -237,6 +274,7 @@ do_stop_vulnscout() {
     fi
 }
 do_stop_vulnscout[nostamp] = "1"
+do_stop_vulnscout[lockfiles] = "${TMPDIR}/vulnscout-container.lock"
 do_stop_vulnscout[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
 do_stop_vulnscout[doc] = "Stop the VulnScout Docker container after a normal build"
 addtask stop_vulnscout after do_setup_vulnscout before do_build
@@ -247,7 +285,13 @@ def container_engine(d):
     # Use host binaries first: the native sysroot ships a non-setuid
     # newuidmap that breaks rootless podman
     os.environ["PATH"] = "/usr/bin:/usr/sbin:" + os.environ.get("PATH", "")
-    return d.getVar("VULNSCOUT_CONTAINER_ENGINE")
+    engine = d.getVar("VULNSCOUT_CONTAINER_ENGINE")
+    if engine == "podman":
+        # BitBake sets a temporary HOME, but Podman keeps its containers
+        # and images under the real one
+        import pwd
+        os.environ["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+    return engine
 
 # Helper function to find files in a directory and its subdirectories based on a pattern
 def find_all(name, path):
