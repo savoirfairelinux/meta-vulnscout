@@ -15,7 +15,7 @@ VULNSCOUT_IMPORT_CONTEXT_FILE ?= ""
 VULNSCOUT_REPORT ?= "summary.adoc"
 VULNSCOUT_SCANNERS ?= "all"
 
-# Set to 0 to not require the image SBOM and CVE-Check files in the setup
+# Set to 0 to not require the image SBOM file in the setup
 VULNSCOUT_CHECK_REQUIREMENTS ?= "1"
 
 # Parameters of the AI assessment and review (the AI provider is configured in
@@ -54,8 +54,6 @@ VULNSCOUT_FILTER ?= ""
 
 # Variable for the Vulnerabilities files
 SPDX_3_PATH = "${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.spdx.json"
-CVE_CHECK_PATH = "${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.json"
-SCOUTED_CVE_CHECK_PATH = "${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.scouted.json"
 SBOM_CVE_CHECK_SPDX3_PATH = "${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}${@d.getVarFlag("SBOM_CVE_CHECK_EXPORT_SPDX3", "ext")}"
 
 python __anonymous() {
@@ -75,15 +73,6 @@ check_vulnscout_requirements() {
             bbfatal "sbom-cve-check SPDX-3.0 format file not found at ${SBOM_CVE_CHECK_SPDX3_PATH}. Please rebuild the image."
         fi
     else
-        if ${@bb.utils.contains('INHERIT', 'cve-check', 'true', 'false', d)}; then
-            if ${@'true' if d.getVarFlag('do_image_improve_kernel_cve_report', 'task') else 'false'}; then
-                if [ ! -e "${SCOUTED_CVE_CHECK_PATH}" ]; then
-                    bbfatal "Scouted CVE-Check file not found at ${SCOUTED_CVE_CHECK_PATH}. Please rebuild the image."
-                fi
-            elif [ ! -e "${CVE_CHECK_PATH}" ]; then
-                bbfatal "CVE-Check file not found at ${CVE_CHECK_PATH}. Please enable 'cve-check' in INHERIT to generate it and rebuild the image."
-            fi
-        fi
         if ${@'true' if bb.data.inherits_class("create-spdx-3.0", d) else 'false'}; then
             if [ ! -e "${SPDX_3_PATH}" ]; then
                 bbfatal "SPDX-3.0 file not found at ${SPDX_3_PATH}. Please rebuild the image."
@@ -322,18 +311,15 @@ def find_all(name, path):
                 result.append(os.path.join(root, filename))
     return result
 
-# Helper function to copy the SPDX and CVE-Check files to the container
-# Returns the in-container path of the SPDX file and, if it exists, of the
-# CVE-Check file (None otherwise)
-def copy_sbom_files_to_container(d):
+# Helper function to copy the SPDX file to the container
+# Returns its in-container path
+def copy_sbom_file_to_container(d):
     engine = container_engine(d)
     import subprocess
     import os
 
-    # Retrieve paths for SPDX and CVE-Check files
+    # Retrieve paths for the SPDX files
     spdx_3_path = d.getVar("SPDX_3_PATH")
-    cve_check_path = d.getVar("CVE_CHECK_PATH")
-    scouted_cve_check_path = d.getVar("SCOUTED_CVE_CHECK_PATH")
     sbom_cve_check_spdx3_path = d.getVar("SBOM_CVE_CHECK_SPDX3_PATH")
 
     # Determine which SPDX file to use based on the inherited class
@@ -344,26 +330,11 @@ def copy_sbom_files_to_container(d):
 
     spdx_real_path = os.path.realpath(spdx_used_path)
 
-    # Determine which CVE-Check file to use, if any
-    cve_check_real_path = None
-    if bb.data.inherits_class("cve-check", d):
-        if d.getVarFlag('do_image_improve_kernel_cve_report', 'task'):
-            cve_check_used_path = scouted_cve_check_path
-        else:
-            cve_check_used_path = cve_check_path
-        cve_check_real_path = os.path.realpath(cve_check_used_path)
-
     # Copy the SPDX into the container
     subprocess.run([engine, 'cp', spdx_real_path, 'vulnscout:/tmp/'], check=True)
     spdx_in_container = f"/tmp/{os.path.basename(spdx_real_path)}"
 
-    # Copy the CVE-Check into the container if it exists
-    cve_check_in_container = None
-    if cve_check_real_path and os.path.exists(cve_check_real_path):
-        subprocess.run([engine, 'cp', cve_check_real_path, 'vulnscout:/tmp/'], check=True)
-        cve_check_in_container = f"/tmp/{os.path.basename(cve_check_real_path)}"
-
-    return spdx_in_container, cve_check_in_container
+    return spdx_in_container
 
 # Helper function to copy reports templates in the container
 # If there is not templates on the host, it try anyway
@@ -433,7 +404,7 @@ def check_vulnscout_port(d, port):
     return False
 
 # Setup the container for the tasks working on the stored data: they do not
-# need the SBOM and CVE-Check files of the image
+# need the SBOM file of the image
 def vulnscout_setup(d):
     d.setVar("VULNSCOUT_CHECK_REQUIREMENTS", "0")
     bb.build.exec_func("do_setup_vulnscout", d)
@@ -676,12 +647,10 @@ def vulnscout_ai_context_auto(d):
 def vulnscout_scope_args(d):
     return ['--project', d.getVar("VULNSCOUT_PROJECT"), '--variant', d.getVar("VULNSCOUT_VARIANT")]
 
-# Add the SPDX and CVE-Check files of the image to the VulnScout database
+# Add the SPDX file of the image to the VulnScout database
 def vulnscout_add(d):
-    spdx_in_container, cve_check_in_container = copy_sbom_files_to_container(d)
+    spdx_in_container = copy_sbom_file_to_container(d)
     args = vulnscout_scope_args(d) + ['--add-spdx', spdx_in_container]
-    if cve_check_in_container:
-        args += ['--add-cve-check', cve_check_in_container]
     run_vulnscout_or_fail(d, "add", args)
 
 # Open the VulnScout web interface in a new terminal
@@ -740,13 +709,13 @@ def vulnscout_ai_options(d):
     return args
 
 python do_vulnscout_add() {
-    # Import the SBOM and the CVE-Check of the image
+    # Import the SBOM of the image
     vulnscout_add(d)
 }
 do_vulnscout_add[nostamp] = "1"
 do_vulnscout_add[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
 do_vulnscout_add[postfuncs] += "do_stop_vulnscout"
-do_vulnscout_add[doc] = "Add the SBOM and the CVE-Check of the image to VulnScout, then process them"
+do_vulnscout_add[doc] = "Add the SBOM of the image to VulnScout, then process them"
 addtask vulnscout_add after do_setup_vulnscout
 
 python do_vulnscout_scan() {
