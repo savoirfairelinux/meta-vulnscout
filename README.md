@@ -142,8 +142,10 @@ The image SBOM and CVE-Check are added to VulnScout with:
 bitbake core-image-minimal -c vulnscout_add
 ```
 
-After a normal build, you should see a new `.vulnscout` folder in `${TOPDIR}/..`
-(can be modified with variable `VULNSCOUT_ROOT_DIR`).
+A normal build does not touch VulnScout. The first VulnScout task you run
+creates a `.vulnscout` folder in `${TOPDIR}/..` (can be modified with variable
+`VULNSCOUT_ROOT_DIR`) and the container, so a missing container engine is
+reported at that point and only for the image you target.
 
 <!-- doc-section:enrich -->
 

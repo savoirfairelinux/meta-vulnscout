@@ -59,11 +59,11 @@ SCOUTED_CVE_CHECK_PATH = "${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.scouted.json"
 
 python __anonymous() {
     if bb.data.inherits_class("sbom-cve-check", d):
-        bb.build.addtask("do_setup_vulnscout", "do_build", "do_sbom_cve_check", d)
+        bb.build.addtask("do_setup_vulnscout", None, "do_sbom_cve_check", d)
     elif bb.data.inherits_class("create-spdx-2.2", d):
-        bb.build.addtask("do_setup_vulnscout", "do_build", "do_image_complete", d)
+        bb.build.addtask("do_setup_vulnscout", None, "do_image_complete", d)
     elif bb.data.inherits_class("create-spdx-3.0", d):
-        bb.build.addtask("do_setup_vulnscout", "do_build", "do_create_image_sbom_spdx", d)
+        bb.build.addtask("do_setup_vulnscout", None, "do_create_image_sbom_spdx", d)
     else:
         bb.fatal("Neither create-spdx, nor create-spdx-3.0, nor create-spdx-2.2 class is inherited, please inherit one of these classes in your distro config or local.conf.")
 }
@@ -295,8 +295,8 @@ do_stop_vulnscout() {
 do_stop_vulnscout[nostamp] = "1"
 do_stop_vulnscout[lockfiles] = "${TMPDIR}/vulnscout-container.lock"
 do_stop_vulnscout[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
-do_stop_vulnscout[doc] = "Stop the VulnScout Docker container after a normal build"
-addtask stop_vulnscout after do_setup_vulnscout before do_build
+do_stop_vulnscout[doc] = "Stop the VulnScout Docker container after a VulnScout task"
+addtask stop_vulnscout after do_setup_vulnscout
 
 # Helper function to get the container engine command
 def container_engine(d):
