@@ -10,6 +10,8 @@ VULNSCOUT_CONFIG_FILE ?= "${VULNSCOUT_CACHE_DIR}/config.env"
 VULNSCOUT_VARIANT ?= "${DISTRO}_${MACHINE}_${IMAGE_BASENAME}"
 VULNSCOUT_PROJECT ?= "default"
 VULNSCOUT_EXPORT ?= "cdx openvex spdx"
+VULNSCOUT_EXPORT_CUSTOM ?= "custom-data custom-openvex context"
+VULNSCOUT_IMPORT_CONTEXT_FILE ?= ""
 VULNSCOUT_REPORT ?= "summary.adoc"
 VULNSCOUT_SCANNERS ?= "all"
 
@@ -390,6 +392,24 @@ def copy_reports_to_container(d, reports, folder):
             cmd += ['--report', report]
     return cmd
 
+# Values of the host variables used as env("NAME") in the custom templates,
+# given to the container as VULNSCOUT_TPL_NAME. Set them from the command line
+# with BB_ENV_PASSTHROUGH_ADDITIONS or in the local.conf.
+def template_env(d, reports, folder):
+    import os
+    import re
+
+    env = {}
+    for report in reports:
+        for template in find_all(report, folder):
+            with open(template, errors='replace') as f:
+                names = re.findall(r'env\(\s*["\']([A-Za-z_][A-Za-z0-9_]*)["\']', f.read())
+            for name in names:
+                value = os.environ.get(name) or d.getVar(name)
+                if value:
+                    env['VULNSCOUT_TPL_' + name] = value
+    return env
+
 def print_generated_files(files, deploy_dir):
     generated_files = []
     for file in files:
@@ -421,11 +441,14 @@ def vulnscout_setup(d):
 
 # Helper function to run an entrypoint command in the container.
 # The output is printed in the BitBake log and the exit code is returned.
-def run_vulnscout(d, args):
+def run_vulnscout(d, args, env=None):
     import subprocess
 
     engine = container_engine(d)
-    process = subprocess.Popen([engine, 'exec', 'vulnscout', '/scan/src/entrypoint.sh'] + args,
+    env_args = []
+    for name, value in (env or {}).items():
+        env_args += ['-e', f'{name}={value}']
+    process = subprocess.Popen([engine, 'exec'] + env_args + ['vulnscout', '/scan/src/entrypoint.sh'] + args,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     with process.stdout:
         for line in process.stdout:
@@ -679,7 +702,7 @@ def vulnscout_report(d, reports, condition=None):
     args = vulnscout_scope_args(d) + copy_reports_to_container(d, reports, template_folder)
     if condition:
         args += ['--match-condition', condition]
-    exit_code = run_vulnscout(d, args)
+    exit_code = run_vulnscout(d, args, template_env(d, reports, template_folder))
     # With a condition, a match (exit code 2) still means the reports were written
     if exit_code != 0 and not (condition and exit_code == 2):
         bb.fatal(f"vulnscout report failed with exit code {exit_code}.")
@@ -846,6 +869,53 @@ do_vulnscout_export[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE')
 do_vulnscout_export[postfuncs] += "do_stop_vulnscout"
 do_vulnscout_export[doc] = "Generate export files from VulnScout in a Docker container"
 addtask vulnscout_export
+
+python do_vulnscout_export_custom() {
+    vulnscout_setup(d)
+    kinds = {
+        "custom-data": ("--export-custom-vulnscout-data", "custom_vulnscout_data"),
+        "custom-openvex": ("--export-custom-openvex-assessments", "custom_openvex"),
+        "context": ("--export-context", "context-export"),
+    }
+    selected = (d.getVar("VULNSCOUT_EXPORT_CUSTOM") or "").split()
+    for kind in selected:
+        if kind not in kinds:
+            bb.fatal(f"Invalid custom export: {kind}. Supported values are: custom-data, custom-openvex, context.")
+
+    # Export each kind on its own: one without data must not prevent the others
+    exported = []
+    for kind in selected:
+        if run_vulnscout(d, vulnscout_scope_args(d) + [kinds[kind][0]]) == 0:
+            exported.append(kinds[kind][1])
+        else:
+            bb.warn(f"Nothing exported for {kind}, see the messages above.")
+    if selected and not exported:
+        bb.fatal("vulnscout export failed: no custom analysis could be exported.")
+    print_generated_files(exported, d.getVar("VULNSCOUT_DEPLOY_DIR"))
+}
+do_vulnscout_export_custom[nostamp] = "1"
+do_vulnscout_export_custom[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
+do_vulnscout_export_custom[postfuncs] += "do_stop_vulnscout"
+do_vulnscout_export_custom[doc] = "Export the custom analysis (assessments, AI context) selected in VULNSCOUT_EXPORT_CUSTOM"
+addtask vulnscout_export_custom
+
+python do_vulnscout_import_context() {
+    import os
+    import subprocess
+    context_file = d.getVar("VULNSCOUT_IMPORT_CONTEXT_FILE")
+    if not context_file or not os.path.isfile(context_file):
+        bb.fatal("vulnscout import context needs an existing file. Please set VULNSCOUT_IMPORT_CONTEXT_FILE.")
+    vulnscout_setup(d)
+    in_container = "/tmp/" + os.path.basename(context_file)
+    subprocess.run([container_engine(d), 'cp', context_file, 'vulnscout:' + in_container], check=True)
+    # Import into this image's project and variant, whatever the names in the file
+    run_vulnscout_or_fail(d, "import context", vulnscout_scope_args(d) + ['--retarget-context', '--import-context', in_container])
+}
+do_vulnscout_import_context[nostamp] = "1"
+do_vulnscout_import_context[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
+do_vulnscout_import_context[postfuncs] += "do_stop_vulnscout"
+do_vulnscout_import_context[doc] = "Import the AI context (context, system, threat model, risks) of the file VULNSCOUT_IMPORT_CONTEXT_FILE"
+addtask vulnscout_import_context
 
 python do_vulnscout_serve() {
     vulnscout_setup(d)
