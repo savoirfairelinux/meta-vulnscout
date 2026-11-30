@@ -363,8 +363,7 @@ def copy_reports_to_container(d, reports, folder):
     return cmd
 
 # Host variables read by env("NAME") in the custom templates are passed to the
-# container as VULNSCOUT_TPL_NAME. They must be listed in
-# BB_ENV_PASSTHROUGH_ADDITIONS to reach BitBake.
+# container as VULNSCOUT_TPL_NAME.
 def template_env(d, reports, folder):
     import os
     import re
@@ -637,8 +636,7 @@ def vulnscout_ai_context_attach(d):
     finally:
         shutil.rmtree(permit, ignore_errors=True)
 
-# Attach the default AI context before a task using the AI agent. This is
-# best effort: the image may not support it or the variant may not exist yet
+# Attach the default AI context before a task using the AI agent.
 def vulnscout_ai_context_auto(d):
     if d.getVar("VULNSCOUT_OFFLINE") == "1":
         return
