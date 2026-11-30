@@ -30,8 +30,7 @@ VULNSCOUT_AI_DRY_RUN ?= "0"
 # Host folders attached read-only to the AI context of the image, as
 # alias=path pairs. By default the build directory and the layers. Add other
 # folders with VULNSCOUT_AI_CONTEXT:append = " docs=/path/to/docs", or set it
-# to an empty value to attach nothing. Requires an image with ai-context
-# support (VulnScout v0.26 or later)
+# to an empty value to attach nothing
 VULNSCOUT_AI_CONTEXT ?= "build=${TOPDIR} layers=${@vulnscout_layers_dir(d)}"
 VULNSCOUT_AI_CONTEXT_HELPER_DIR ?= "${VULNSCOUT_BASE_DIR}/host-helper"
 VULNSCOUT_AI_CONTEXT_SNAPSHOT_MIB ?= "512"
@@ -293,8 +292,6 @@ def container_engine(d):
     os.environ["PATH"] = "/usr/bin:/usr/sbin:" + os.environ.get("PATH", "")
     engine = d.getVar("VULNSCOUT_CONTAINER_ENGINE")
     if engine == "podman":
-        # BitBake sets a temporary HOME, but Podman keeps its containers
-        # and images under the real one
         import pwd
         os.environ["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     return engine
@@ -361,9 +358,9 @@ def copy_reports_to_container(d, reports, folder):
             cmd += ['--report', report]
     return cmd
 
-# Values of the host variables used as env("NAME") in the custom templates,
-# given to the container as VULNSCOUT_TPL_NAME. Set them from the command line
-# with BB_ENV_PASSTHROUGH_ADDITIONS or in the local.conf.
+# Host variables read by env("NAME") in the custom templates are passed to the
+# container as VULNSCOUT_TPL_NAME. They must be listed in
+# BB_ENV_PASSTHROUGH_ADDITIONS to reach BitBake.
 def template_env(d, reports, folder):
     import os
     import re
@@ -417,8 +414,8 @@ def run_vulnscout(d, args, env=None):
     env_args = []
     for name, value in (env or {}).items():
         env_args += ['-e', f'{name}={value}']
-    process = subprocess.Popen([engine, 'exec'] + env_args + ['vulnscout', '/scan/src/entrypoint.sh'] + args,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    cmd = [engine, 'exec'] + env_args + ['vulnscout', '/scan/src/entrypoint.sh'] + args
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     with process.stdout:
         for line in process.stdout:
             bb.plain(line.rstrip())
@@ -466,12 +463,28 @@ def vulnscout_ai_context_pairs(d):
         pairs.append((alias, os.path.realpath(path)))
     return pairs
 
+# Wait until a process has exited, returns False when the timeout expires
+def vulnscout_wait_pid_exit(pid, timeout):
+    import os
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.1)
+    return False
+
 # Start the host helper serving the attached folders. It is an unprivileged
 # process run as the current user, listening on a socket of the cache directory
 def vulnscout_ai_context_helper_start(d):
     import os
     import shutil
+    import signal
     import subprocess
+    import time
 
     engine = container_engine(d)
     state_dir = d.getVar("VULNSCOUT_AI_CONTEXT_HELPER_DIR")
@@ -529,13 +542,8 @@ def vulnscout_ai_context_helper_start(d):
     if pid and os.path.exists(socket_path) and read_identity() == identity:
         return
     if pid:
-        import signal
-        import time
         os.kill(pid, signal.SIGTERM)
-        for _ in range(100):
-            if helper_pid() != pid:
-                break
-            time.sleep(0.1)
+        vulnscout_wait_pid_exit(pid, 10)
 
     command = ['python3', '-I', script, 'serve', '--daemon', '--socket', socket_path,
                '--state-dir', state_dir, '--pid-file', pid_file, '--engine', engine_path,
@@ -547,7 +555,6 @@ def vulnscout_ai_context_helper_start(d):
     if started.returncode != 0:
         raise RuntimeError(f"The host folder helper did not start: {started.stderr.strip()}")
 
-    import time
     for _ in range(50):
         if helper_pid() and os.path.exists(socket_path):
             break
@@ -561,7 +568,6 @@ def vulnscout_ai_context_helper_start(d):
 def vulnscout_ai_context_helper_stop(d):
     import os
     import signal
-    import time
 
     pid_file = os.path.join(d.getVar("VULNSCOUT_AI_CONTEXT_HELPER_DIR"), "helper.pid")
     try:
@@ -576,13 +582,7 @@ def vulnscout_ai_context_helper_stop(d):
         bb.plain("The host folder helper is not running.")
         return
     os.kill(pid, signal.SIGTERM)
-    for _ in range(600):
-        try:
-            os.kill(pid, 0)
-        except OSError:
-            break
-        time.sleep(0.1)
-    else:
+    if not vulnscout_wait_pid_exit(pid, 60):
         raise RuntimeError("The host folder helper has not stopped.")
     bb.plain("Host folder helper stopped.")
 
@@ -592,6 +592,7 @@ def vulnscout_ai_context_attach(d):
     import os
     import secrets
     import shutil
+    import subprocess
 
     pairs = vulnscout_ai_context_pairs(d)
     if not pairs:
@@ -602,7 +603,6 @@ def vulnscout_ai_context_attach(d):
     state_dir = d.getVar("VULNSCOUT_AI_CONTEXT_HELPER_DIR")
     scope_args = vulnscout_scope_args(d)
     engine = container_engine(d)
-    import subprocess
     scope = subprocess.run([engine, 'exec', 'vulnscout', '/scan/src/entrypoint.sh'] + scope_args +
                            ['--ai-context-list', '--variant-id-only'], capture_output=True, text=True)
     if scope.returncode != 0:
@@ -646,52 +646,6 @@ def vulnscout_ai_context_auto(d):
 def vulnscout_scope_args(d):
     return ['--project', d.getVar("VULNSCOUT_PROJECT"), '--variant', d.getVar("VULNSCOUT_VARIANT")]
 
-# Add the SPDX file of the image to the VulnScout database
-def vulnscout_add(d):
-    spdx_in_container = copy_sbom_file_to_container(d)
-    args = vulnscout_scope_args(d) + ['--add-spdx', spdx_in_container]
-    run_vulnscout_or_fail(d, "add", args)
-
-# Open the VulnScout web interface in a new terminal
-def vulnscout_serve(d):
-    engine = container_engine(d)
-    port = int(d.getVar("VULNSCOUT_ENV_FLASK_RUN_PORT"))
-
-    # Warn if Flask is already serving inside the container
-    check_vulnscout_port(d, port)
-
-    cmd = f"{engine} exec vulnscout /scan/src/entrypoint.sh --serve ; echo; echo Container exited. Press any key to close...; read x"
-    oe_terminal(cmd, "Vulnscout Container Logs", d)
-
-# Generate the reports from the templates found on the host or in the container
-def vulnscout_report(d, reports, condition=None):
-    template_folder = d.getVar("VULNSCOUT_CUSTOM_TEMPLATES_DIR")
-    args = vulnscout_scope_args(d) + copy_reports_to_container(d, reports, template_folder)
-    if condition:
-        args += ['--match-condition', condition]
-    exit_code = run_vulnscout(d, args, template_env(d, reports, template_folder))
-    # With a condition, a match (exit code 2) still means the reports were written
-    if exit_code != 0 and not (condition and exit_code == 2):
-        bb.fatal(f"vulnscout report failed with exit code {exit_code}.")
-    print_generated_files(reports, d.getVar("VULNSCOUT_DEPLOY_DIR"))
-
-# Test the stored vulnerabilities against the match condition
-def vulnscout_match_condition(d, condition):
-    output_vulnscout = d.getVar("VULNSCOUT_DEPLOY_DIR")
-    exit_code = run_vulnscout(d, vulnscout_scope_args(d) + ['--match-condition', condition])
-
-    if exit_code == 2:
-        bb.fatal(
-            f"\n----------------Vulnscout trigger match_condition----------------\n"
-            f"----------Trigger condition set : {condition}---------- \n"
-            f"\n---Vulnscout exit with code 2 due to match condition triggered: {condition}---\n"
-            f"---Vulnscout has generated multiple files here : {output_vulnscout} ---\n" )
-    elif exit_code != 0:
-        bb.fatal(f"vulnscout match-condition failed with exit code {exit_code}.")
-    bb.plain(
-        f"\n---Vulnscout scan completed without triggering match condition: {condition}---\n"
-        f"\n---Vulnscout has generated multiple files here : {output_vulnscout} ---\n" )
-
 # Option shared by assess and review
 def vulnscout_ai_options(d):
     args = []
@@ -708,8 +662,9 @@ def vulnscout_ai_options(d):
     return args
 
 python do_vulnscout_add() {
-    # Import the SBOM of the image
-    vulnscout_add(d)
+    spdx_in_container = copy_sbom_file_to_container(d)
+    args = vulnscout_scope_args(d) + ['--add-spdx', spdx_in_container]
+    run_vulnscout_or_fail(d, "add", args)
 }
 do_vulnscout_add[nostamp] = "1"
 do_vulnscout_add[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
@@ -793,7 +748,21 @@ python do_vulnscout_match_condition() {
     condition = d.getVar("VULNSCOUT_FILTER")
     if not condition:
         bb.fatal("vulnscout match-condition needs a match condition. Please set VULNSCOUT_FILTER.")
-    vulnscout_match_condition(d, condition)
+
+    output_vulnscout = d.getVar("VULNSCOUT_DEPLOY_DIR")
+    exit_code = run_vulnscout(d, vulnscout_scope_args(d) + ['--match-condition', condition])
+
+    if exit_code == 2:
+        bb.fatal(
+            f"\n----------------Vulnscout trigger match_condition----------------\n"
+            f"----------Trigger condition set : {condition}---------- \n"
+            f"\n---Vulnscout exit with code 2 due to match condition triggered: {condition}---\n"
+            f"---Vulnscout has generated multiple files here : {output_vulnscout} ---\n" )
+    elif exit_code != 0:
+        bb.fatal(f"vulnscout match-condition failed with exit code {exit_code}.")
+    bb.plain(
+        f"\n---Vulnscout scan completed without triggering match condition: {condition}---\n"
+        f"\n---Vulnscout has generated multiple files here : {output_vulnscout} ---\n" )
 }
 do_vulnscout_match_condition[nostamp] = "1"
 do_vulnscout_match_condition[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
@@ -804,7 +773,12 @@ addtask vulnscout_match_condition
 python do_vulnscout_report() {
     vulnscout_setup(d)
     reports = (d.getVar("VULNSCOUT_REPORT") or "").split()
-    vulnscout_report(d, reports)
+    template_folder = d.getVar("VULNSCOUT_CUSTOM_TEMPLATES_DIR")
+    args = vulnscout_scope_args(d) + copy_reports_to_container(d, reports, template_folder)
+    exit_code = run_vulnscout(d, args, template_env(d, reports, template_folder))
+    if exit_code != 0:
+        bb.fatal(f"vulnscout report failed with exit code {exit_code}.")
+    print_generated_files(reports, d.getVar("VULNSCOUT_DEPLOY_DIR"))
 }
 do_vulnscout_report[nostamp] = "1"
 do_vulnscout_report[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
@@ -887,7 +861,15 @@ addtask vulnscout_import_context
 python do_vulnscout_serve() {
     vulnscout_setup(d)
     vulnscout_ai_context_auto(d)
-    vulnscout_serve(d)
+
+    engine = container_engine(d)
+    port = int(d.getVar("VULNSCOUT_ENV_FLASK_RUN_PORT"))
+
+    # Warn if Flask is already serving inside the container
+    check_vulnscout_port(d, port)
+
+    cmd = f"{engine} exec vulnscout /scan/src/entrypoint.sh --serve ; echo; echo Container exited. Press any key to close...; read x"
+    oe_terminal(cmd, "Vulnscout Container Logs", d)
 }
 do_vulnscout_serve[nostamp] = "1"
 do_vulnscout_serve[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
