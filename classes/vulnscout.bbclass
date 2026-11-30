@@ -625,11 +625,36 @@ def vulnscout_ai_context_helper_stop(d):
 
 # Attach the folders of VULNSCOUT_AI_CONTEXT to the AI context of the image.
 # The host approves each folder with a permit file read by the helper
+# (id, name) of every variant of the project, the AI context is shared by all of them
+def vulnscout_project_variants(d):
+    import json
+    import subprocess
+
+    project = d.getVar("VULNSCOUT_PROJECT")
+    listing = subprocess.run([container_engine(d), 'exec', 'vulnscout', '/scan/src/entrypoint.sh',
+                              '--list-projects', '--json'], capture_output=True, text=True)
+    if listing.returncode != 0:
+        raise RuntimeError(f"Cannot list the variants of the project, run vulnscout_add first: {listing.stdout.strip()} {listing.stderr.strip()}")
+    variants = [(v["id"], v["name"]) for p in json.loads(listing.stdout) if p["name"] == project for v in p["variants"]]
+    if not variants:
+        raise RuntimeError(f"The project {project} has no variant, run vulnscout_add first.")
+    return variants
+
+# Run a command on every variant of the project, then fail if it failed on any of them
+def vulnscout_ai_context_run_on_variants(d, command, args):
+    try:
+        variants = vulnscout_project_variants(d)
+    except RuntimeError as error:
+        bb.fatal(str(error))
+    failed = [variant for _, variant in variants
+              if run_vulnscout(d, ['--project', d.getVar("VULNSCOUT_PROJECT"), '--variant', variant] + args) != 0]
+    if failed:
+        bb.fatal(f"vulnscout {command} failed for the variants: {', '.join(failed)}.")
+
 def vulnscout_ai_context_attach(d):
     import os
     import secrets
     import shutil
-    import subprocess
 
     pairs = vulnscout_ai_context_pairs(d)
     if not pairs:
@@ -638,33 +663,28 @@ def vulnscout_ai_context_attach(d):
     vulnscout_ai_context_helper_start(d)
 
     state_dir = d.getVar("VULNSCOUT_AI_CONTEXT_HELPER_DIR")
-    scope_args = vulnscout_scope_args(d)
-    engine = container_engine(d)
-    scope = subprocess.run([engine, 'exec', 'vulnscout', '/scan/src/entrypoint.sh'] + scope_args +
-                           ['--ai-context-list', '--variant-id-only'], capture_output=True, text=True)
-    if scope.returncode != 0:
-        raise RuntimeError(f"Cannot resolve the variant of the image, run vulnscout_add first: {scope.stdout.strip()} {scope.stderr.strip()}")
-    variant_id = scope.stdout.strip()
     try:
         with open(os.path.join(state_dir, "permit.epoch")) as f:
             epoch = f.read().strip()
     except OSError:
         raise RuntimeError("Cannot verify the running host helper, restart it with vulnscout_ai_context_helper_stop.")
 
-    # The helper only accepts permit.<12 alphanumeric characters>
-    permit = os.path.join(state_dir, "permit." + secrets.token_hex(6))
-    os.mkdir(permit, 0o700)
-    try:
-        for alias, path in pairs:
-            with open(os.path.join(permit, alias), "w") as f:
-                f.write(f"{epoch}\0{variant_id}\0{path}")
-        args = scope_args + ['--ai-context-attach', '--host-permit', os.path.basename(permit)]
-        args += [f"{alias}={path}" for alias, path in pairs]
-        exit_code = run_vulnscout(d, args)
-        if exit_code != 0:
-            raise RuntimeError(f"ai-context attach failed with exit code {exit_code}.")
-    finally:
-        shutil.rmtree(permit, ignore_errors=True)
+    for variant_id, variant in vulnscout_project_variants(d):
+        # The helper only accepts permit.<12 alphanumeric characters>
+        permit = os.path.join(state_dir, "permit." + secrets.token_hex(6))
+        os.mkdir(permit, 0o700)
+        try:
+            for alias, path in pairs:
+                with open(os.path.join(permit, alias), "w") as f:
+                    f.write(f"{epoch}\0{variant_id}\0{path}")
+            args = ['--project', d.getVar("VULNSCOUT_PROJECT"), '--variant', variant,
+                    '--ai-context-attach', '--host-permit', os.path.basename(permit)]
+            args += [f"{alias}={path}" for alias, path in pairs]
+            exit_code = run_vulnscout(d, args)
+            if exit_code != 0:
+                raise RuntimeError(f"ai-context attach failed for the variant {variant} with exit code {exit_code}.")
+        finally:
+            shutil.rmtree(permit, ignore_errors=True)
 
 # Attach the default AI context before a task using the AI agent.
 def vulnscout_ai_context_auto(d):
@@ -942,7 +962,7 @@ addtask vulnscout_ai_context_attach
 
 python do_vulnscout_ai_context_list() {
     vulnscout_setup(d)
-    run_vulnscout_or_fail(d, "ai-context list", vulnscout_scope_args(d) + ['--ai-context-list'])
+    vulnscout_ai_context_run_on_variants(d, "ai-context list", ['--ai-context-list'])
 }
 do_vulnscout_ai_context_list[nostamp] = "1"
 do_vulnscout_ai_context_list[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
@@ -955,7 +975,7 @@ python do_vulnscout_ai_context_detach() {
     aliases = [entry.partition("=")[0] for entry in (d.getVar("VULNSCOUT_AI_CONTEXT") or "").split()]
     if not aliases:
         bb.fatal("vulnscout ai-context detach needs the aliases to detach. Please set VULNSCOUT_AI_CONTEXT.")
-    run_vulnscout_or_fail(d, "ai-context detach", vulnscout_scope_args(d) + ['--ai-context-detach'] + aliases)
+    vulnscout_ai_context_run_on_variants(d, "ai-context detach", ['--ai-context-detach'] + aliases)
 }
 do_vulnscout_ai_context_detach[nostamp] = "1"
 do_vulnscout_ai_context_detach[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
