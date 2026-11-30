@@ -263,6 +263,22 @@ to attach nothing:
 VULNSCOUT_AI_CONTEXT:append = " docs=/path/to/docs"
 ```
 
+These folders are attached to every variant of `VULNSCOUT_PROJECT`, since the
+CVEs analysed by the AI agent are shared by the variants. To attach a folder to
+the variant of one image only, set `VULNSCOUT_AI_CONTEXT_VARIANT` for that image
+with a `pn-` override. For example, with two images each having its own
+documentation:
+
+```sh
+VULNSCOUT_AI_CONTEXT_VARIANT:pn-core-image-minimal = "docs=/path/to/minimal-docs"
+VULNSCOUT_AI_CONTEXT_VARIANT:pn-core-image-sato = "docs=/path/to/sato-docs"
+```
+
+Both variants see `build` and `layers`, and each one sees its own `docs`. The
+aliases of `VULNSCOUT_AI_CONTEXT_VARIANT` must differ from the ones of
+`VULNSCOUT_AI_CONTEXT`. Like the shared folders, they are attached when the
+image is served, and detached by `vulnscout_ai_context_detach`.
+
 The attached folders are served by a helper that runs on the host as your user,
 and only the folders listed in `VULNSCOUT_AI_CONTEXT` are approved. Hidden and
 sensitive folders cannot be attached. The helper keeps running after the tasks
@@ -597,6 +613,7 @@ Here is a recap of all the variable and their impact:
 | `VULNSCOUT_AI_DRY_RUN` | Set to `1` to list the assess and review targets without calling the AI |
 | `VULNSCOUT_OFFLINE` | Set to `1` to work offline: nothing is attached to the AI context and the AI tasks are refused. Default `0`. |
 | `VULNSCOUT_AI_CONTEXT` | `alias=path` host folders attached read-only to the AI context. Default: the build directory and the layers. Empty to attach nothing |
+| `VULNSCOUT_AI_CONTEXT_VARIANT` | `alias=path` host folders attached only to the variant of the image, read-only. Default empty |
 | `VULNSCOUT_CHECK_REQUIREMENTS` | Set to `0` to not require the image SBOM and CVE-Check files in the setup (done by the tasks using stored data) |
 | `VULNSCOUT_IMAGE_VERSION` | Version of the container image to use. If the version set in the variable is not the same as the container image used, recreate the vulnscout container. |
 | `VULNSCOUT_IMAGE` | Fully qualified name of the container image to use for vulnscout container (Podman refuses short names without a TTY). |
