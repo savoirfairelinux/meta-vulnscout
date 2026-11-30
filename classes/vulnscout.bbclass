@@ -20,8 +20,7 @@ VULNSCOUT_CHECK_REQUIREMENTS ?= "1"
 
 # Parameters of the AI assessment and review (the AI provider is configured in
 # the VulnScout config file, see the README)
-VULNSCOUT_ASSESS_CVES ?= ""
-VULNSCOUT_REVIEW_CVES ?= ""
+VULNSCOUT_CVES ?= ""
 VULNSCOUT_REVIEW_ASSESSMENT_IDS ?= ""
 VULNSCOUT_REVIEW_RE_REVIEW ?= "0"
 VULNSCOUT_AI_MODEL ?= ""
@@ -778,10 +777,10 @@ addtask vulnscout_refresh
 python do_vulnscout_assess() {
     vulnscout_setup(d)
     vulnscout_ai_context_auto(d)
-    cves = (d.getVar("VULNSCOUT_ASSESS_CVES") or "").split()
+    cves = (d.getVar("VULNSCOUT_CVES") or "").split()
     condition = d.getVar("VULNSCOUT_FILTER")
     if bool(cves) == bool(condition):
-        bb.fatal("vulnscout assess needs exactly one of VULNSCOUT_ASSESS_CVES or VULNSCOUT_FILTER.")
+        bb.fatal("vulnscout assess needs exactly one of VULNSCOUT_CVES or VULNSCOUT_FILTER.")
 
     args = ['--project', d.getVar("VULNSCOUT_PROJECT"), '--ai-assess', '--variant', d.getVar("VULNSCOUT_VARIANT")]
     for cve in cves:
@@ -793,16 +792,16 @@ python do_vulnscout_assess() {
 do_vulnscout_assess[nostamp] = "1"
 do_vulnscout_assess[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
 do_vulnscout_assess[postfuncs] += "do_stop_vulnscout"
-do_vulnscout_assess[doc] = "Assess vulnerabilities with the AI agent. Set VULNSCOUT_ASSESS_CVES or VULNSCOUT_FILTER"
+do_vulnscout_assess[doc] = "Assess vulnerabilities with the AI agent. Set VULNSCOUT_CVES or VULNSCOUT_FILTER"
 addtask vulnscout_assess
 
 python do_vulnscout_review() {
     vulnscout_setup(d)
     vulnscout_ai_context_auto(d)
-    cves = (d.getVar("VULNSCOUT_REVIEW_CVES") or "").split()
+    cves = (d.getVar("VULNSCOUT_CVES") or "").split()
     assessment_ids = (d.getVar("VULNSCOUT_REVIEW_ASSESSMENT_IDS") or "").split()
     if bool(cves) == bool(assessment_ids):
-        bb.fatal("vulnscout review needs exactly one of VULNSCOUT_REVIEW_CVES or VULNSCOUT_REVIEW_ASSESSMENT_IDS.")
+        bb.fatal("vulnscout review needs exactly one of VULNSCOUT_CVES or VULNSCOUT_REVIEW_ASSESSMENT_IDS.")
 
     args = ['--project', d.getVar("VULNSCOUT_PROJECT"), '--ai-review']
     if cves:
@@ -818,7 +817,7 @@ python do_vulnscout_review() {
 do_vulnscout_review[nostamp] = "1"
 do_vulnscout_review[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
 do_vulnscout_review[postfuncs] += "do_stop_vulnscout"
-do_vulnscout_review[doc] = "Review custom assessments with the AI agent. Set VULNSCOUT_REVIEW_CVES or VULNSCOUT_REVIEW_ASSESSMENT_IDS"
+do_vulnscout_review[doc] = "Review custom assessments with the AI agent. Set VULNSCOUT_CVES or VULNSCOUT_REVIEW_ASSESSMENT_IDS"
 addtask vulnscout_review
 
 python do_vulnscout_match_condition() {
