@@ -43,7 +43,7 @@ Each `vulnscout` CLI command has a matching BitBake task named
 | `vulnscout serve` | `-c vulnscout_serve` | Start the web interface |
 | `vulnscout assess` | `-c vulnscout_assess` | Assess vulnerabilities with the AI agent |
 | `vulnscout review` | `-c vulnscout_review` | Review custom assessments with the AI agent |
-| `vulnscout ai-context attach` | `-c vulnscout_ai_context_attach` | Attach host folders to the AI context, read-only |
+| `vulnscout ai-context attach` | `-c vulnscout_ai_context_attach` | Attach host folders to the AI context of every variant of the project, read-only |
 | `vulnscout ai-context list` | `-c vulnscout_ai_context_list` | List the attached folders and their availability |
 | `vulnscout ai-context detach` | `-c vulnscout_ai_context_detach` | Detach the folders of `VULNSCOUT_AI_CONTEXT` |
 | `vulnscout ai-context helper stop` | `-c vulnscout_ai_context_helper_stop` | Stop the host helper serving the folders |
@@ -285,7 +285,10 @@ sensitive folders cannot be attached. The helper keeps running after the tasks
 and is stopped with `-c vulnscout_ai_context_helper_stop`. The tasks
 `vulnscout_ai_context_attach`, `vulnscout_ai_context_list` and
 `vulnscout_ai_context_detach` manage the folders explicitly; the image must
-have been added with `vulnscout_add` first.
+have been added with `vulnscout_add` first. The folders are attached to every
+variant of `VULNSCOUT_PROJECT` known to VulnScout, not only to the one of the
+current image, since the CVEs analysed by the AI agent are shared by the
+variants. A variant added later gets them on the next attach or serve.
 
 To work offline, set `VULNSCOUT_OFFLINE = "1"`. No folder is attached or served
 by the host helper, and `vulnscout_assess`, `vulnscout_review` and
