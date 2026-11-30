@@ -32,6 +32,10 @@ VULNSCOUT_AI_DRY_RUN ?= "0"
 # folders with VULNSCOUT_AI_CONTEXT:append = " docs=/path/to/docs", or set it
 # to an empty value to attach nothing
 VULNSCOUT_AI_CONTEXT ?= "build=${TOPDIR} layers=${@vulnscout_layers_dir(d)}"
+# Folders attached only to the variant of the image, for example with
+# VULNSCOUT_AI_CONTEXT_VARIANT:pn-my-image = "docs=/path/to/docs". The aliases
+# must differ from the ones of VULNSCOUT_AI_CONTEXT
+VULNSCOUT_AI_CONTEXT_VARIANT ?= ""
 VULNSCOUT_AI_CONTEXT_HELPER_DIR ?= "${VULNSCOUT_BASE_DIR}/host-helper"
 VULNSCOUT_AI_CONTEXT_SNAPSHOT_MIB ?= "512"
 
@@ -452,14 +456,14 @@ def vulnscout_ai_context_supported(d):
                             '/scan/src/entrypoint.sh'], capture_output=True)
     return check.returncode == 0
 
-# Parse VULNSCOUT_AI_CONTEXT in alias=path pairs, with the existing folders only
-def vulnscout_ai_context_pairs(d):
+# Parse a variable such as VULNSCOUT_AI_CONTEXT in alias=path pairs, with the existing folders only
+def vulnscout_ai_context_pairs(d, name="VULNSCOUT_AI_CONTEXT"):
     import os
     pairs = []
-    for entry in (d.getVar("VULNSCOUT_AI_CONTEXT") or "").split():
+    for entry in (d.getVar(name) or "").split():
         alias, separator, path = entry.partition("=")
         if not separator or not alias or not path:
-            raise RuntimeError(f"Invalid VULNSCOUT_AI_CONTEXT entry '{entry}': expected alias=path.")
+            raise RuntimeError(f"Invalid {name} entry '{entry}': expected alias=path.")
         if not os.path.isdir(path):
             bb.warn(f"AI context folder '{alias}' not found, skipping: {path}")
             continue
@@ -593,8 +597,18 @@ def vulnscout_ai_context_helper_stop(d):
         raise RuntimeError("The host folder helper has not stopped.")
     bb.plain("Host folder helper stopped.")
 
-# Attach the folders of VULNSCOUT_AI_CONTEXT to the AI context of the image.
-# The host approves each folder with a permit file read by the helper
+# Folders attached to a variant: the shared ones, and the ones of the image for its own variant
+def vulnscout_ai_context_variant_pairs(d, variant):
+    pairs = vulnscout_ai_context_pairs(d)
+    if variant == d.getVar("VULNSCOUT_VARIANT"):
+        own = vulnscout_ai_context_pairs(d, "VULNSCOUT_AI_CONTEXT_VARIANT")
+        shared = {alias for alias, _ in pairs}
+        for alias, _ in own:
+            if alias in shared:
+                raise RuntimeError(f"The alias '{alias}' of VULNSCOUT_AI_CONTEXT_VARIANT is already used by VULNSCOUT_AI_CONTEXT.")
+        pairs += own
+    return pairs
+
 # (id, name) of every variant of the project, the AI context is shared by all of them
 def vulnscout_project_variants(d):
     import json
@@ -610,25 +624,28 @@ def vulnscout_project_variants(d):
         raise RuntimeError(f"The project {project} has no variant, run vulnscout_add first.")
     return variants
 
-# Run a command on every variant of the project, then fail if it failed on any of them
+# Run a command on every variant of the project, then fail if it failed on any of them.
+# args(variant) gives the arguments of the variant, nothing to skip it
 def vulnscout_ai_context_run_on_variants(d, command, args):
     try:
         variants = vulnscout_project_variants(d)
     except RuntimeError as error:
         bb.fatal(str(error))
     failed = [variant for _, variant in variants
-              if run_vulnscout(d, ['--project', d.getVar("VULNSCOUT_PROJECT"), '--variant', variant] + args) != 0]
+              if args(variant) and run_vulnscout(d, ['--project', d.getVar("VULNSCOUT_PROJECT"), '--variant', variant] + args(variant)) != 0]
     if failed:
         bb.fatal(f"vulnscout {command} failed for the variants: {', '.join(failed)}.")
 
+# Attach the folders of VULNSCOUT_AI_CONTEXT to every variant of the project, and the folders
+# of VULNSCOUT_AI_CONTEXT_VARIANT to the variant of the image.
+# The host approves each folder with a permit file read by the helper
 def vulnscout_ai_context_attach(d):
     import os
     import secrets
     import shutil
 
-    pairs = vulnscout_ai_context_pairs(d)
-    if not pairs:
-        bb.plain("No AI context folder to attach: VULNSCOUT_AI_CONTEXT is empty.")
+    if not vulnscout_ai_context_pairs(d) and not vulnscout_ai_context_pairs(d, "VULNSCOUT_AI_CONTEXT_VARIANT"):
+        bb.plain("No AI context folder to attach: VULNSCOUT_AI_CONTEXT and VULNSCOUT_AI_CONTEXT_VARIANT are empty.")
         return
     vulnscout_ai_context_helper_start(d)
 
@@ -640,6 +657,9 @@ def vulnscout_ai_context_attach(d):
         raise RuntimeError("Cannot verify the running host helper, restart it with vulnscout_ai_context_helper_stop.")
 
     for variant_id, variant in vulnscout_project_variants(d):
+        pairs = vulnscout_ai_context_variant_pairs(d, variant)
+        if not pairs:
+            continue
         # The helper only accepts permit.<12 alphanumeric characters>
         permit = os.path.join(state_dir, "permit." + secrets.token_hex(6))
         os.mkdir(permit, 0o700)
@@ -660,7 +680,7 @@ def vulnscout_ai_context_attach(d):
 def vulnscout_ai_context_auto(d):
     if d.getVar("VULNSCOUT_OFFLINE") == "1":
         return
-    if not (d.getVar("VULNSCOUT_AI_CONTEXT") or "").strip():
+    if not ((d.getVar("VULNSCOUT_AI_CONTEXT") or "") + (d.getVar("VULNSCOUT_AI_CONTEXT_VARIANT") or "")).strip():
         return
     if not vulnscout_ai_context_supported(d):
         bb.note("The VulnScout image has no ai-context support (v0.26 or later), skipping the AI context.")
@@ -930,7 +950,7 @@ addtask vulnscout_ai_context_attach
 
 python do_vulnscout_ai_context_list() {
     vulnscout_setup(d)
-    vulnscout_ai_context_run_on_variants(d, "ai-context list", ['--ai-context-list'])
+    vulnscout_ai_context_run_on_variants(d, "ai-context list", lambda variant: ['--ai-context-list'])
 }
 do_vulnscout_ai_context_list[nostamp] = "1"
 do_vulnscout_ai_context_list[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
@@ -940,10 +960,14 @@ addtask vulnscout_ai_context_list
 
 python do_vulnscout_ai_context_detach() {
     vulnscout_setup(d)
-    aliases = [entry.partition("=")[0] for entry in (d.getVar("VULNSCOUT_AI_CONTEXT") or "").split()]
-    if not aliases:
-        bb.fatal("vulnscout ai-context detach needs the aliases to detach. Please set VULNSCOUT_AI_CONTEXT.")
-    vulnscout_ai_context_run_on_variants(d, "ai-context detach", ['--ai-context-detach'] + aliases)
+    def aliases(variant):
+        names = [entry.partition("=")[0] for entry in (d.getVar("VULNSCOUT_AI_CONTEXT") or "").split()]
+        if variant == d.getVar("VULNSCOUT_VARIANT"):
+            names += [entry.partition("=")[0] for entry in (d.getVar("VULNSCOUT_AI_CONTEXT_VARIANT") or "").split()]
+        return names
+    if not aliases(d.getVar("VULNSCOUT_VARIANT")):
+        bb.fatal("vulnscout ai-context detach needs the aliases to detach. Please set VULNSCOUT_AI_CONTEXT or VULNSCOUT_AI_CONTEXT_VARIANT.")
+    vulnscout_ai_context_run_on_variants(d, "ai-context detach", lambda variant: ['--ai-context-detach'] + aliases(variant) if aliases(variant) else [])
 }
 do_vulnscout_ai_context_detach[nostamp] = "1"
 do_vulnscout_ai_context_detach[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
