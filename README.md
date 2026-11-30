@@ -222,7 +222,7 @@ VulnScout (`AI_PROVIDER`, `AI_AUTH_CREDENTIALS`, and optionally `AI_MODEL` and
 `AI_BASE_URL`). Set them in `VULNSCOUT_CONFIG_FILE`, which is read by the
 container. The setup task keeps these entries.
 
-`vulnscout_assess` needs exactly one of `VULNSCOUT_ASSESS_CVES` (vulnerability
+`vulnscout_assess` needs exactly one of `VULNSCOUT_CVES` (vulnerability
 IDs separated by spaces) or `VULNSCOUT_FILTER` (a match-condition
 expression). Each result is a pending AI assessment:
 
@@ -231,7 +231,7 @@ VULNSCOUT_FILTER = "pending and cvss >= 9"
 ```
 
 `vulnscout_review` reviews custom (user) assessments, and needs exactly one of
-`VULNSCOUT_REVIEW_CVES` or `VULNSCOUT_REVIEW_ASSESSMENT_IDS`. Set
+`VULNSCOUT_CVES` or `VULNSCOUT_REVIEW_ASSESSMENT_IDS`. Set
 `VULNSCOUT_REVIEW_RE_REVIEW = "1"` to review targets whose review is still
 fresh.
 
@@ -578,17 +578,14 @@ Here is a recap of all the variable and their impact:
 | `VULNSCOUT_IMPORT_CONTEXT_FILE` | AI context file imported with `-c vulnscout_import_context` |
 | `VULNSCOUT_REPORT` | Reports to generate with the command `-c vulnscout_report` using templates. |
 | `VULNSCOUT_SCANNERS` | Scanners run by `-c vulnscout_scan`: `grype`, `nvd`, `osv`, `sbom-cve-check` or `all` (default) |
-| `VULNSCOUT_ASSESS_CVES` | Vulnerability IDs assessed by `-c vulnscout_assess` (not with `VULNSCOUT_FILTER`) |
-| `VULNSCOUT_FILTER` | Match-condition expression shared by `-c vulnscout_match_condition` (the condition tested) and `-c vulnscout_assess` (the vulnerabilities assessed, not with `VULNSCOUT_ASSESS_CVES`) |
-| `VULNSCOUT_REVIEW_CVES` | Vulnerability IDs whose custom assessments are reviewed by `-c vulnscout_review` (not with `VULNSCOUT_REVIEW_ASSESSMENT_IDS`) |
-| `VULNSCOUT_REVIEW_ASSESSMENT_IDS` | Assessment IDs reviewed by `-c vulnscout_review` (not with `VULNSCOUT_REVIEW_CVES`) |
+| `VULNSCOUT_CVES` | Vulnerability IDs assessed by `-c vulnscout_assess` (not with `VULNSCOUT_FILTER`) or whose custom assessments are reviewed by `-c vulnscout_review` (not with `VULNSCOUT_REVIEW_ASSESSMENT_IDS`) |
+| `VULNSCOUT_FILTER` | Match-condition expression shared by `-c vulnscout_match_condition` (the condition tested) and `-c vulnscout_assess` (the vulnerabilities assessed, not with `VULNSCOUT_CVES`) |
+| `VULNSCOUT_REVIEW_ASSESSMENT_IDS` | Assessment IDs reviewed by `-c vulnscout_review` (not with `VULNSCOUT_CVES`) |
 | `VULNSCOUT_REVIEW_RE_REVIEW` | Set to `1` to also review targets whose review is still fresh |
 | `VULNSCOUT_AI_MODEL` | Model used by assess and review instead of `AI_MODEL` |
 | `VULNSCOUT_AI_TIMEOUT` | Limit in seconds for each agent turn of assess and review (600 by default) |
 | `VULNSCOUT_AI_DRY_RUN` | Set to `1` to list the assess and review targets without calling the AI |
 | `VULNSCOUT_AI_CONTEXT` | `alias=path` host folders attached read-only to the AI context. Default: the build directory and the layers. Empty to attach nothing |
-| `VULNSCOUT_AI_CONTEXT_HELPER_DIR` | State directory of the host helper (default `${VULNSCOUT_BASE_DIR}/host-helper`) |
-| `VULNSCOUT_AI_CONTEXT_SNAPSHOT_MIB` | Maximum size in MiB of the snapshots of the helper (default `512`) |
 | `VULNSCOUT_CHECK_REQUIREMENTS` | Set to `0` to not require the image SBOM and CVE-Check files in the setup (done by the tasks using stored data) |
 | `VULNSCOUT_IMAGE_VERSION` | Version of the container image to use. If the version set in the variable is not the same as the container image used, recreate the vulnscout container. |
 | `VULNSCOUT_IMAGE` | Fully qualified name of the container image to use for vulnscout container (Podman refuses short names without a TTY). |
