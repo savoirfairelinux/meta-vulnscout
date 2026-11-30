@@ -24,9 +24,9 @@ Each stage matches BitBake tasks of this layer:
 | ----- | ---- | ------------- |
 | 01 - Import | Add the image SBOM and CVE-Check findings | `vulnscout_add` |
 | 02 - Enrich | Run scanners and refresh the vulnerability metadata (EPSS, advisories) | `vulnscout_scan`, `vulnscout_refresh` |
-| 03 - Assess | Set the status and rationale of each vulnerability, in the web interface or with optional AI assistance (human-reviewed) | `vulnscout_serve`, `vulnscout_assess`, `vulnscout_review` |
+| 03 - Assess | Set the status and rationale of each vulnerability, in the web interface or with optional AI assistance (human-reviewed) | `vulnscout_serve`, `vulnscout_assess`, `vulnscout_review`, `vulnscout_ai_context_attach`, `vulnscout_import_context` |
 | 04 - Enforce | Fail the build when vulnerabilities match a condition | `vulnscout_match_condition` |
-| 05 - Share | Generate reports and export SBOMs and VEX | `vulnscout_report`, `vulnscout_export` |
+| 05 - Share | Generate reports, export SBOMs, VEX and the custom analysis | `vulnscout_report`, `vulnscout_export`, `vulnscout_export_custom` |
 
 See [01 - Import](#01---import), [02 - Enrich](#02---enrich), [03 - Assess](#03---assess),
 [04 - Enforce](#04---enforce) and [05 - Share](#05---share) for the details of each stage.
@@ -131,7 +131,7 @@ meta-vulnscout organises data into *projects* and *variants*.\
 
  By default the project name is default and can be changed through the variable `VULNSCOUT_PROJECT` in the *local.conf* file.
 
-And the variant is set as `<distro>_<machine>_<image>` of your build (e.g. poky_qemux86-64_ccore-image-minimal).
+And the variant is set as `<distro>_<machine>_<image>` of your build (e.g. poky_qemux86-64_core-image-minimal).
 It can be changed through the variable `VULNSCOUT_VARIANT` in the *local.conf* file.
 
 ### Import the Image
