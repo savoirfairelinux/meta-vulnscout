@@ -48,6 +48,7 @@ VULNSCOUT_ENV_VERBOSE_MODE ?= "false"
 VULNSCOUT_ENV_FLASK_RUN_PORT ?= "7275"
 VULNSCOUT_ENV_FLASK_RUN_HOST ?= "0.0.0.0"
 VULNSCOUT_ENV_IGNORE_PARSING_ERRORS ?= 'false'
+VULNSCOUT_MATCH_CONDITION ?= ""
 VULNSCOUT_FILTER ?= ""
 
 # Variable for the Vulnerabilities files
@@ -777,9 +778,9 @@ addtask vulnscout_review
 
 python do_vulnscout_match_condition() {
     vulnscout_setup(d)
-    condition = d.getVar("VULNSCOUT_FILTER")
+    condition = d.getVar("VULNSCOUT_MATCH_CONDITION")
     if not condition:
-        bb.fatal("vulnscout match-condition needs a match condition. Please set VULNSCOUT_FILTER.")
+        bb.fatal("vulnscout match-condition needs a match condition. Please set VULNSCOUT_MATCH_CONDITION.")
 
     output_vulnscout = d.getVar("VULNSCOUT_DEPLOY_DIR")
     exit_code = run_vulnscout(d, vulnscout_scope_args(d) + ['--match-condition', condition])
@@ -799,7 +800,7 @@ python do_vulnscout_match_condition() {
 do_vulnscout_match_condition[nostamp] = "1"
 do_vulnscout_match_condition[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
 do_vulnscout_match_condition[postfuncs] += "do_stop_vulnscout"
-do_vulnscout_match_condition[doc] = "Test the stored vulnerabilities against VULNSCOUT_FILTER. Fails if any vulnerability matches"
+do_vulnscout_match_condition[doc] = "Test the stored vulnerabilities against VULNSCOUT_MATCH_CONDITION. Fails if any vulnerability matches"
 addtask vulnscout_match_condition
 
 python do_vulnscout_report() {
