@@ -21,7 +21,7 @@ extensions = [
 
 # Section pages include level-two sections from README.md as their document
 # roots. MyST promotes those first headings to H1 in the rendered documents.
-suppress_warnings = ['myst.header']
+suppress_warnings = ['myst.header', 'myst.xref_missing']
 
 templates_path = ['_templates']
 exclude_patterns = ['_build', 'readme.md', 'Thumbs.db', '.DS_Store']

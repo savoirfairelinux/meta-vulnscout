@@ -22,7 +22,7 @@ Each stage matches BitBake tasks of this layer:
 
 | Stage | Goal | BitBake tasks |
 | ----- | ---- | ------------- |
-| 01 - Import | Add the image SBOM and CVE-Check findings | `vulnscout_add` |
+| 01 - Import | Add the image SBOM and its sbom-cve-check findings | `vulnscout_add` |
 | 02 - Enrich | Run scanners and refresh the vulnerability metadata (EPSS, advisories) | `vulnscout_scan`, `vulnscout_refresh` |
 | 03 - Assess | Set the status and rationale of each vulnerability, in the web interface or with optional AI assistance (human-reviewed) | `vulnscout_serve`, `vulnscout_assess`, `vulnscout_review` |
 | 04 - Enforce | Fail the build when vulnerabilities match a condition | `vulnscout_match_condition` |
@@ -38,7 +38,7 @@ Each `vulnscout` CLI command has a matching BitBake task named
 
 | VulnScout CLI | BitBake task | Purpose |
 | ------------- | ------------ | ------- |
-| `vulnscout add` | `-c vulnscout_add` | Add the image SBOM and CVE-Check, then process them |
+| `vulnscout add` | `-c vulnscout_add` | Add the image SBOM (with the sbom-cve-check findings), then process them |
 | `vulnscout scan` | `-c vulnscout_scan` | Run the vulnerability scanners (`VULNSCOUT_SCANNERS`) |
 | `vulnscout refresh` | `-c vulnscout_refresh` | Refresh the stored vulnerability data, including EPSS |
 | `vulnscout serve` | `-c vulnscout_serve` | Start the web interface |
@@ -51,8 +51,10 @@ Each `vulnscout` CLI command has a matching BitBake task named
 | `vulnscout match-condition` | `-c vulnscout_match_condition` | Fail if a stored vulnerability matches `VULNSCOUT_FILTER` |
 | `vulnscout report` | `-c vulnscout_report` | Generate reports |
 | `vulnscout export` | `-c vulnscout_export` | Export SBOMs |
+| `vulnscout export custom-data custom-openvex context` | `-c vulnscout_export_custom` | Export the custom analysis (`VULNSCOUT_EXPORT_CUSTOM`) |
+| `vulnscout import context` | `-c vulnscout_import_context` | Import the AI context of `VULNSCOUT_IMPORT_CONTEXT_FILE` |
 
-Only `vulnscout_add` reads the SBOM and CVE-Check files of the image, so it
+Only `vulnscout_add` reads the SBOM file of the image, so it
 depends on the image build. The other tasks use the data already stored by
 `vulnscout_add` and do not rebuild the image.
 
@@ -81,15 +83,13 @@ And in your `bblayers.conf` file add the line:
 BBLAYERS += "/path/to/meta-vulnscout"
 ```
 
-### Configuration
+### Configure Distro
 
 The `defaultsetup-vulnscout` distro provided in this repository enables all
 meta-vulnscout features. Alternatively, keep your existing distro and use one
 of the manual configuration methods below. Do not select
 `defaultsetup-vulnscout` and manually include the configuration fragments at
 the same time.
-
-#### Enable VulnScout
 
 To enable and configure VulnScout for all images, add the following lines to
 your `local.conf` or distro config:
@@ -123,6 +123,15 @@ HOSTTOOLS_NONFATAL += "docker podman"
 And then manually add `inherit vulnscout` in specific image recipes to enable
 VulnScout for them.
 
+The `vulnscout` BitBake configuration fragment is another way to enable
+VulnScout (it adds the `vulnscout` class to `IMAGE_CLASSES` and the container
+engines to `HOSTTOOLS_NONFATAL`). The SPDX generation and sbom-cve-check
+settings above are still needed:
+
+```sh
+bitbake-config-build enable-fragment meta-vulnscout/vulnscout
+```
+
 The `sbom-cve-check.inc` fragment enables the **sbom-cve-check** image class and
 provides its recommended source and SPDX settings directly. No `OE_FRAGMENTS`
 entry or generated `toolcfg.conf` is required.
@@ -143,7 +152,7 @@ It can be changed through the variable `VULNSCOUT_VARIANT` in the *local.conf* f
 
 ### Import the Image
 
-The image SBOM and CVE-Check are added to VulnScout with:
+The image SBOM, which includes the sbom-cve-check findings, is added to VulnScout with:
 
 ```sh
 bitbake core-image-minimal -c vulnscout_add
@@ -156,6 +165,14 @@ After a normal build, you should see a new `.vulnscout` folder in `${TOPDIR}/..`
 
 ## 02 - Enrich
 
+### Scan
+
+Importing an image only records the vulnerabilities reported by
+sbom-cve-check in its SBOM. Scanning matches the packages of the image against vulnerability
+databases to discover additional findings that the import did not report. It
+does not prove that a finding is exploitable in your product: that is decided in
+[03 - Assess](#03---assess).
+
 `vulnscout_scan` runs the scanners selected by `VULNSCOUT_SCANNERS` (`grype`,
 `nvd`, `osv`, `sbom-cve-check`, or `all`, the default) on the stored data.
 Several scanners can be listed, separated by spaces or commas:
@@ -164,8 +181,31 @@ Several scanners can be listed, separated by spaces or commas:
 VULNSCOUT_SCANNERS = "nvd osv"
 ```
 
+To choose the scanners for a single run, without editing `local.conf`, pass
+the variable through `BB_ENV_PASSTHROUGH_ADDITIONS`:
+
+```sh
+BB_ENV_PASSTHROUGH_ADDITIONS+=" VULNSCOUT_SCANNERS" \
+VULNSCOUT_SCANNERS="nvd osv" \
+bitbake core-image-minimal -c vulnscout_scan
+```
+
 ```sh
 bitbake core-image-minimal -c vulnscout_scan
+```
+
+### Refresh
+
+Vulnerability intelligence changes over time: new advisories are published and
+exploit probabilities move. Refreshing updates the data of the vulnerabilities
+already stored (NVD, EPSS, ENISA EUVD and GitHub Advisory) so that the
+assessment relies on current information. It does not discover new
+vulnerabilities, so run `vulnscout_scan` first when new ones are expected, and
+repeat the refresh periodically, even for an unchanged image.
+
+`vulnscout_refresh` runs it on the stored data:
+
+```sh
 bitbake core-image-minimal -c vulnscout_refresh
 ```
 
@@ -182,7 +222,8 @@ bitbake core-image-minimal -c vulnscout_serve
 `vulnscout_serve` starts the web interface on the stored data, so it can be run
 again later without adding or scanning again.
 
-Or you can do it manually with the command:
+Or you can do it manually with the command (use `podman` instead of `docker`
+with `VULNSCOUT_CONTAINER_ENGINE = "podman"`):
 
 ```shell
 docker exec vulnscout /scan/src/entrypoint.sh --serve
@@ -247,6 +288,36 @@ have been added with `vulnscout_add` first.
 
 This needs a VulnScout image with the `ai-context` command (v0.26 or later);
 with an older image the folders are skipped.
+
+### Import AI Context
+
+The AI context describes the product to the AI agent: the project and variant
+context, the system description, the threat model and the risks. It is used
+when the agent assesses and reviews vulnerabilities, so the better it is, the
+more relevant the proposed assessments are. Import a context exported from
+another VulnScout instance, or from another build, with
+`VULNSCOUT_IMPORT_CONTEXT_FILE`:
+
+```sh
+BB_ENV_PASSTHROUGH_ADDITIONS+=" VULNSCOUT_IMPORT_CONTEXT_FILE" \
+VULNSCOUT_IMPORT_CONTEXT_FILE="/path/to/context-export.json" \
+bitbake core-image-minimal -c vulnscout_import_context
+```
+
+The context is imported into the project and variant of the image, whatever
+the names stored in the file, and **overwrites** the context already saved for
+them. The image must have been added with `vulnscout_add` first.
+
+> **WARNING**\
+> _The AI agent trusts the context as written: the threat model and the risks
+> guide its assessments. Only import a file you have reviewed, as a wrong or
+> malicious context leads to wrong "not affected" conclusions. Pending AI
+> assessments depend on the context they were made with, so assess again
+> after changing it._
+
+The context can also be filled from a document (for example a Threagile
+model) with **Fill from document with AI** in the AI tab of the web
+interface; export it afterwards with `vulnscout_export_custom` to reuse it.
 
 <!-- doc-section:enforce -->
 
@@ -353,48 +424,105 @@ bitbake core-image-minimal -c vulnscout_report
 
 The reports are generated by default in the folder `.vulnscout/<image_basename-machine_suffix>/`
 
+#### Use Environment Variables in Templates
+
+VulnScout templates can read host environment variables with
+`env(name, default="")`. `vulnscout_report` detects the literal `env("...")`
+references of the templates in the `custom_templates` directory and gives
+their values to VulnScout. Dynamic names and references found only in
+included templates are not detected.
+
+Example, a `.vulnscout/custom_templates/release.adoc` template:
+
+```
+= Report for {{ env("PRODUCT_NAME", "unknown product") }}
+
+Release: {{ env("RELEASE_VERSION", "unreleased") }}
+```
+
+Pass the variables through BitBake, then generate the report:
+
+```sh
+BB_ENV_PASSTHROUGH_ADDITIONS+=" PRODUCT_NAME RELEASE_VERSION VULNSCOUT_REPORT" \
+PRODUCT_NAME="My Product" RELEASE_VERSION="1.2.0" \
+VULNSCOUT_REPORT="release.adoc" \
+bitbake core-image-minimal -c vulnscout_report
+```
+
+A variable that is not set uses the default given in the template.
+
 ### Exporting SBOM Files
 
 meta-vulnscout can export the enriched project data as standard SBOM formats.
 Exported files are written to the outputs directory (default: `.vulnscout/<image_basename-machine_suffix>/`).
 
-To export the SBOM files, you have to specify the files in the variable "VULNSCOUT_EXPORT" in the *local.conf*.
+To export the SBOM files, set the formats to export in `VULNSCOUT_EXPORT` in
+the *local.conf*.
 
 For now you can export three types of SBOM:
   - cdx
   - spdx
   - openvex
 
-Finally you just need to launch the command:
+Example:
+
+``` bash
+VULNSCOUT_EXPORT = "cdx openvex"
+```
+
+Then launch the command:
 
 ``` bash
 bitbake core-image-minimal -c vulnscout_export
 ```
 
-#### Use Environment Variables in Templates
+To export only CycloneDX (cdx) for a single run, without editing `local.conf`,
+pass the variable through `BB_ENV_PASSTHROUGH_ADDITIONS`:
 
-In VulnScout templates, you can use environment variables as stated in the
-documentation. These variables should be automatically detected if they are in a
-template in the `custom_templates` directory, and that the template is in use in
-`VULNSCOUT_ENV_GENERATE_DOCUMENTS`.
+``` bash
+BB_ENV_PASSTHROUGH_ADDITIONS+=" VULNSCOUT_EXPORT" \
+VULNSCOUT_EXPORT="cdx" \
+bitbake core-image-minimal -c vulnscout_export
+```
 
-<!-- doc-section:nvd-download -->
+### Export Custom Analysis
 
-## Accelerate NVD Database Download
+The analysis done in the web interface (custom assessments, pending AI
+assessments, CVSS scores and time estimates), and the AI context, can be
+exported to keep a backup, share it with another instance or restore it after
+a database reset. Select what to export with `VULNSCOUT_EXPORT_CUSTOM`:
 
-For faster NVD database downloads during VulnScout setup, you can set an NVD
-key with the variable `NVDCVE_API_KEY`.
+  - `custom-data`: the VulnScout JSON file of the assessments, pending AI
+    assessments, CVSS scores and time estimates
+  - `custom-openvex`: the assessments as OpenVEX files, one per variant
+  - `context`: the AI context (context, system, threat model and risks)
 
-Yocto Documentation reference : <https://docs.yoctoproject.org/ref-manual/variables.html#term-NVDCVE_API_KEY>
+A kind without any data (for example no custom assessment yet) is skipped
+with a warning. By default all three are exported:
 
-You can generate a new NVD key at : <https://nvd.nist.gov/developers/request-an-api-key>
+``` bash
+bitbake core-image-minimal -c vulnscout_export_custom
+```
+
+To export only the AI context for a single run:
+
+``` bash
+BB_ENV_PASSTHROUGH_ADDITIONS+=" VULNSCOUT_EXPORT_CUSTOM" \
+VULNSCOUT_EXPORT_CUSTOM="context" \
+bitbake core-image-minimal -c vulnscout_export_custom
+```
+
+The files are written to the outputs directory
+(`.vulnscout/<image_basename-machine_suffix>/`), for example
+`context-export.json`, which can be imported again with
+`vulnscout_import_context`.
 
 <!-- doc-section:docker-web-interface -->
 
 ## Using the Web Interface When Building in a Docker Container
 
-The Yocto task `vulnscout` creates and starts a Docker container with a Web
-interface available.
+The Yocto tasks of meta-vulnscout create and start a Docker container, and
+`vulnscout_serve` makes its Web interface available.
 
 Using a Docker container to build the project requires additional configuration
 to access the web interface.
@@ -412,7 +540,7 @@ export CQFD_EXTRA_RUN_ARGS="-v /run/docker.sock:/run/docker.sock"
 For a permanent change, you can instead modify the `.cqfdrc` file with
 `docker_run_args="-v /run/docker.sock:/run/docker.sock"`.
 
-Now, you can build your image and use the `vulnscout` task with one of these
+Now, you can build your image and use the `vulnscout_serve` task with one of these
 commands:
 
 **If you use CQFD and KAS**
@@ -424,15 +552,6 @@ cqfd kas shell -c "bitbake -c <your_Yocto_image> -c vulnscout_serve"
 ```bash
 cqfd run ./build.sh -- bitbake <your_Yocto_image> -c vulnscout_serve
 ```
-
-<!-- doc-section:meta-sbom-cve-check -->
-
-## Using [meta-sbom-cve-check](https://github.com/bootlin/meta-sbom-cve-check)
-
-The output of `meta-sbom-cve-check` is supported in VulnScout. However, this
-layer is incompatible with the cve-check improvements provided in
-`meta-vulnscout`. As a consequence, do not use
-`conf/distro/include/vulnscout-cve-check.inc` with `meta-sbom-cve-check`.
 
 <!-- doc-section:variables -->
 
@@ -452,6 +571,8 @@ Here is a recap of all the variable and their impact:
 | `VULNSCOUT_VARIANT` | Name of the variant used in vulnscout |
 | `VULNSCOUT_PROJECT` | Name of the project used in vulnscout |
 | `VULNSCOUT_EXPORT` | SBOM files to generate with the command `-c vulnscout_export` ( the value has to bee spdx, openvex or cdx) |
+| `VULNSCOUT_EXPORT_CUSTOM` | Custom analysis to export with `-c vulnscout_export_custom`: `custom-data`, `custom-openvex` and/or `context`. Default: all three |
+| `VULNSCOUT_IMPORT_CONTEXT_FILE` | AI context file imported with `-c vulnscout_import_context` |
 | `VULNSCOUT_REPORT` | Reports to generate with the command `-c vulnscout_report` using templates. |
 | `VULNSCOUT_SCANNERS` | Scanners run by `-c vulnscout_scan`: `grype`, `nvd`, `osv`, `sbom-cve-check` or `all` (default) |
 | `VULNSCOUT_ASSESS_CVES` | Vulnerability IDs assessed by `-c vulnscout_assess` (not with `VULNSCOUT_FILTER`) |
@@ -465,7 +586,7 @@ Here is a recap of all the variable and their impact:
 | `VULNSCOUT_AI_CONTEXT` | `alias=path` host folders attached read-only to the AI context. Default: the build directory and the layers. Empty to attach nothing |
 | `VULNSCOUT_AI_CONTEXT_HELPER_DIR` | State directory of the host helper (default `${VULNSCOUT_BASE_DIR}/host-helper`) |
 | `VULNSCOUT_AI_CONTEXT_SNAPSHOT_MIB` | Maximum size in MiB of the snapshots of the helper (default `512`) |
-| `VULNSCOUT_CHECK_REQUIREMENTS` | Set to `0` to not require the image SBOM and CVE-Check files in the setup (done by the tasks using stored data) |
+| `VULNSCOUT_CHECK_REQUIREMENTS` | Set to `0` to not require the image SBOM file in the setup (done by the tasks using stored data) |
 | `VULNSCOUT_IMAGE_VERSION` | Version of the container image to use. If the version set in the variable is not the same as the container image used, recreate the vulnscout container. |
 | `VULNSCOUT_IMAGE` | Fully qualified name of the container image to use for vulnscout container (Podman refuses short names without a TTY). |
 | `VULNSCOUT_CONTAINER_ENGINE` | Container engine command, `docker` (default) or `podman`. |
