@@ -41,6 +41,9 @@ VULNSCOUT_IMAGE ?= "docker.io/sflinux/vulnscout"
 
 # Container engine command: "docker" or "podman"
 VULNSCOUT_CONTAINER_ENGINE ?= "docker"
+
+# Set to "1" to work offline: no AI context, and the AI tasks are refused
+VULNSCOUT_OFFLINE ?= "0"
 VULNSCOUT_BIND_ADDRESS ?= "127.0.0.1"
 
 # Variables for the vulnscout configuration
@@ -549,7 +552,11 @@ def vulnscout_ai_context_helper_start(d):
     if os.path.exists("/sys/fs/selinux/enforce"):
         label = vulnscout_engine_output(d, ['inspect', 'vulnscout', '--format', '{{.ProcessLabel}}']) or ""
     engine_path = shutil.which(engine)
-    identity = f"{os.path.basename(script)}|{label}|{engine_path}|{socket_path}|{snapshot_mib}"
+    # The helper must run in the host user namespace to recognise the root of
+    # the container, so it is restarted when started in another one
+    with open("/proc/self/uid_map") as f:
+        userns = f.read().split()
+    identity = f"{os.path.basename(script)}|{label}|{engine_path}|{socket_path}|{snapshot_mib}|{'-'.join(userns)}"
     identity_file = os.path.join(state_dir, "image.active")
 
     def helper_pid():
@@ -663,6 +670,8 @@ def vulnscout_ai_context_attach(d):
 # Attach the default AI context before a task using the AI agent. This is
 # best effort: the image may not support it or the variant may not exist yet
 def vulnscout_ai_context_auto(d):
+    if d.getVar("VULNSCOUT_OFFLINE") == "1":
+        return
     if not (d.getVar("VULNSCOUT_AI_CONTEXT") or "").strip():
         return
     if not vulnscout_ai_context_supported(d):
@@ -672,6 +681,11 @@ def vulnscout_ai_context_auto(d):
         vulnscout_ai_context_attach(d)
     except Exception as error:
         bb.warn(f"Could not attach the AI context folders: {error}")
+
+# Refuse the tasks using the AI agent in offline mode
+def vulnscout_require_online(d, name):
+    if d.getVar("VULNSCOUT_OFFLINE") == "1":
+        bb.fatal(f"vulnscout {name} needs the network and the AI agent, but VULNSCOUT_OFFLINE is set to 1.")
 
 # Project and variant of the current image
 def vulnscout_scope_args(d):
@@ -731,6 +745,7 @@ do_vulnscout_refresh[doc] = "Refresh the stored vulnerability data of the image,
 addtask vulnscout_refresh
 
 python do_vulnscout_assess() {
+    vulnscout_require_online(d, "assess")
     vulnscout_setup(d)
     vulnscout_ai_context_auto(d)
     cves = (d.getVar("VULNSCOUT_CVES") or "").split()
@@ -746,12 +761,13 @@ python do_vulnscout_assess() {
     run_vulnscout_or_fail(d, "assess", args + vulnscout_ai_options(d))
 }
 do_vulnscout_assess[nostamp] = "1"
-do_vulnscout_assess[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
+do_vulnscout_assess[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' or d.getVar('VULNSCOUT_OFFLINE') != '1' else ''}"
 do_vulnscout_assess[postfuncs] += "do_stop_vulnscout"
 do_vulnscout_assess[doc] = "Assess vulnerabilities with the AI agent. Set VULNSCOUT_CVES or VULNSCOUT_FILTER"
 addtask vulnscout_assess
 
 python do_vulnscout_review() {
+    vulnscout_require_online(d, "review")
     vulnscout_setup(d)
     vulnscout_ai_context_auto(d)
     cves = (d.getVar("VULNSCOUT_CVES") or "").split()
@@ -771,7 +787,7 @@ python do_vulnscout_review() {
     run_vulnscout_or_fail(d, "review", args + vulnscout_ai_options(d))
 }
 do_vulnscout_review[nostamp] = "1"
-do_vulnscout_review[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
+do_vulnscout_review[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' or d.getVar('VULNSCOUT_OFFLINE') != '1' else ''}"
 do_vulnscout_review[postfuncs] += "do_stop_vulnscout"
 do_vulnscout_review[doc] = "Review custom assessments with the AI agent. Set VULNSCOUT_CVES or VULNSCOUT_REVIEW_ASSESSMENT_IDS"
 addtask vulnscout_review
@@ -905,12 +921,13 @@ python do_vulnscout_serve() {
     oe_terminal(cmd, "Vulnscout Container Logs", d)
 }
 do_vulnscout_serve[nostamp] = "1"
-do_vulnscout_serve[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
+do_vulnscout_serve[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' or d.getVar('VULNSCOUT_OFFLINE') != '1' else ''}"
 do_vulnscout_serve[postfuncs] += "do_stop_vulnscout"
 do_vulnscout_serve[doc] = "Open a new terminal and launch the VulnScout web interface on the stored data"
 addtask vulnscout_serve
 
 python do_vulnscout_ai_context_attach() {
+    vulnscout_require_online(d, "ai-context attach")
     vulnscout_setup(d)
     if not vulnscout_ai_context_supported(d):
         bb.fatal("The VulnScout image has no ai-context support, use VulnScout v0.26 or later.")
@@ -920,7 +937,7 @@ python do_vulnscout_ai_context_attach() {
         bb.fatal(str(error))
 }
 do_vulnscout_ai_context_attach[nostamp] = "1"
-do_vulnscout_ai_context_attach[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' else ''}"
+do_vulnscout_ai_context_attach[network] = "${@'1' if d.getVar('VULNSCOUT_CONTAINER_ENGINE') == 'podman' or d.getVar('VULNSCOUT_OFFLINE') != '1' else ''}"
 do_vulnscout_ai_context_attach[postfuncs] += "do_stop_vulnscout"
 do_vulnscout_ai_context_attach[doc] = "Attach the host folders of VULNSCOUT_AI_CONTEXT (default: the build directory and the layers) to the AI context, read-only"
 addtask vulnscout_ai_context_attach
