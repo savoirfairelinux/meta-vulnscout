@@ -287,6 +287,12 @@ and is stopped with `-c vulnscout_ai_context_helper_stop`. The tasks
 `vulnscout_ai_context_detach` manage the folders explicitly; the image must
 have been added with `vulnscout_add` first.
 
+To work offline, set `VULNSCOUT_OFFLINE = "1"`. No folder is attached or served
+by the host helper, and `vulnscout_assess`, `vulnscout_review` and
+`vulnscout_ai_context_attach` stop with an error. The other tasks, including
+`vulnscout_serve`, are unchanged. The AI tasks run without BitBake network
+isolation, which the host helper needs to recognise the container.
+
 This needs a VulnScout image with the `ai-context` command (v0.26 or later);
 with an older image the folders are skipped.
 
@@ -582,6 +588,7 @@ Here is a recap of all the variable and their impact:
 | `VULNSCOUT_AI_MODEL` | Model used by assess and review instead of `AI_MODEL` |
 | `VULNSCOUT_AI_TIMEOUT` | Limit in seconds for each agent turn of assess and review (600 by default) |
 | `VULNSCOUT_AI_DRY_RUN` | Set to `1` to list the assess and review targets without calling the AI |
+| `VULNSCOUT_OFFLINE` | Set to `1` to work offline: nothing is attached to the AI context and the AI tasks are refused. Default `0`. |
 | `VULNSCOUT_AI_CONTEXT` | `alias=path` host folders attached read-only to the AI context. Default: the build directory and the layers. Empty to attach nothing |
 | `VULNSCOUT_CHECK_REQUIREMENTS` | Set to `0` to not require the image SBOM file in the setup (done by the tasks using stored data) |
 | `VULNSCOUT_IMAGE_VERSION` | Version of the container image to use. If the version set in the variable is not the same as the container image used, recreate the vulnscout container. |
